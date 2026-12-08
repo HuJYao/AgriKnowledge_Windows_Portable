@@ -1,0 +1,7 @@
+{$PLATFORM_DOMAIN} {
+    encode gzip zstd
+    request_body {
+        max_size 6MB
+    }
+    reverse_proxy app:8000
+}

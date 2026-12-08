@@ -1,0 +1,33 @@
+name: agri-knowledge-cloud
+services:
+  app:
+    build:
+      context: ..
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Configure independent PostgreSQL database}
+      STORAGE_BACKEND: cos
+      COS_REGION: ${COS_REGION:?Configure COS region}
+      COS_BUCKET: ${COS_BUCKET:?Configure private COS bucket}
+      COS_SECRET_ID: ${COS_SECRET_ID:?Configure restricted credential}
+      COS_SECRET_KEY: ${COS_SECRET_KEY:?Configure restricted credential}
+      PUBLIC_ORIGIN: https://${PLATFORM_DOMAIN:?Configure domain}
+      COOKIE_SECURE: '1'
+      MODEL_ALLOWED_BASES: ${MODEL_ALLOWED_BASES:-https://open.bigmodel.cn/api/paas/v4,https://api.deepseek.com/v1,https://dashscope.aliyuncs.com/compatible-mode/v1,https://api.siliconflow.cn/v1}
+    volumes:
+      - app_data:/data
+    restart: unless-stopped
+  https:
+    image: caddy:2-alpine
+    ports: ['80:80', '443:443']
+    environment:
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [app]
+    restart: unless-stopped
+volumes:
+  app_data:
+  caddy_data:
+  caddy_config:

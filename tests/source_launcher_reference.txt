@@ -1,0 +1,111 @@
+"""Launcher regression: local isolation, duplicate start and persistent restart."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+import pytest
+from scripts import local_start as launcher
+
+
+def test_local_launcher_ignores_inherited_cloud_configuration(tmp_path):
+    env, data, port = launcher.local_environment({
+        'AGRI_DATA_DIR': str(tmp_path / '资料'), 'DATABASE_URL': 'postgresql://cloud/database',
+        'HOST': '0.0.0.0', 'STORAGE_BACKEND': 'cos', 'PUBLIC_ORIGIN': 'https://cloud.invalid',
+        'COOKIE_SECURE': '1', 'AGRI_API_MODULE': 'scripts.preview_server:app'})
+    assert env['DATABASE_URL'] == 'sqlite:///' + data.as_posix() + '/platform.db'
+    assert env['STORAGE_BACKEND'] == 'local' and env['HOST'] == '127.0.0.1'
+    assert env['AGRI_API_MODULE'] == 'apps.api.main:app'
+    assert env['PUBLIC_ORIGIN'] == f'http://127.0.0.1:{port}' and env['COOKIE_SECURE'] == '0'
+    assert not data.exists()
+
+
+def test_duplicate_local_start_rejected_then_lock_released(tmp_path):
+    with launcher.exclusive_local_start(tmp_path):
+        with pytest.raises(RuntimeError, match='已在运行'):
+            with launcher.exclusive_local_start(tmp_path):
+                pytest.fail('second owner acquired same data directory')
+    with launcher.exclusive_local_start(tmp_path):
+        pass
+
+
+def test_occupied_port_diagnostic_does_not_initialize_data(tmp_path):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        data = tmp_path / 'not-created'
+        result = subprocess.run([sys.executable, str(launcher.ROOT / 'scripts/local_start.py'), '--check'],
+                                env={**os.environ, 'PORT': str(port), 'AGRI_DATA_DIR': str(data)},
+                                capture_output=True, text=True, timeout=15)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)['port_available'] is False
+    assert not data.exists()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX process-group shutdown check; Windows needs real-machine acceptance')
+def test_actual_local_launch_restart_and_no_second_worker(tmp_path):
+    assert not launcher.missing_dependencies()
+    marker = Path(sys.prefix) / '.agri-local-dependencies'
+    original = marker.read_bytes() if marker.exists() else None
+    marker.write_text(hashlib.sha256(launcher.LOCK.read_bytes()).hexdigest())
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    raw = {**os.environ, 'AGRI_DATA_DIR': str(tmp_path / 'local-data'), 'PORT': str(port),
+           'DATABASE_URL': 'postgresql://must-not-connect.invalid/no', 'STORAGE_BACKEND': 'cos'}
+    env, data, _ = launcher.local_environment(raw)
+    seed = 'from core.db import *; init_db(); s=Session(); s.add(User(username="launcher-test",name="synthetic",password="not-a-real-password",role="admin")); s.commit(); s.close()'
+    subprocess.run([sys.executable, '-c', seed], cwd=launcher.ROOT, env=env, check=True, timeout=15)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def get(path):
+        with opener.open(env['PUBLIC_ORIGIN'] + path, timeout=1) as response:
+            return json.load(response)
+    try:
+        for round_no in range(2):
+            with (tmp_path / f'launch-{round_no}.log').open('w+') as log:
+                proc = subprocess.Popen([sys.executable, 'scripts/local_start.py', '--no-browser'],
+                                        cwd=launcher.ROOT, env=raw, stdout=log, stderr=log, start_new_session=True)
+                try:
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        assert proc.poll() is None
+                        try:
+                            if get('/readyz')['database_live_checked']:
+                                break
+                        except OSError:
+                            time.sleep(0.2)
+                    else:
+                        pytest.fail('local API did not become ready')
+                    public = get('/api/public')
+                    assert public['initialized'] and public['storage'] == 'local' and not public['preview']
+                    pid = (data / 'worker.pid').read_text()
+                    duplicate = subprocess.run([sys.executable, 'scripts/local_start.py', '--no-browser'],
+                                               cwd=launcher.ROOT, env={**raw, 'PORT': str(port + 1)},
+                                               capture_output=True, text=True, timeout=10)
+                    assert duplicate.returncode == 1 and '已在运行' in duplicate.stderr
+                    assert (data / 'worker.pid').read_text() == pid
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGINT)
+                        try:
+                            proc.wait(timeout=15)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait()
+                log.seek(0)
+                output = log.read()
+                assert '运行依赖已就绪，直接启动' in output
+                assert '已有账号，未覆盖' in output
+                assert not (data / 'worker.pid').exists()
+    finally:
+        if original is None:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_bytes(original)

@@ -1,0 +1,10 @@
+.venv/
+node_modules/
+data/
+.env
+.env.*
+!.env.example
+.preview-*
+__pycache__/
+.pytest_cache/
+*.pyc
