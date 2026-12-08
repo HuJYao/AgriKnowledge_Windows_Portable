@@ -15,6 +15,7 @@ class PositionIn(BaseModel):
  scene:int=Field(default=0,ge=0,le=150)
  attachment_id:str=Field(default='',max_length=40)
  seconds:float=Field(default=0,ge=0,le=86400)
+class NoteIn(BaseModel):body:str=Field(max_length=12000)
 class QuestionIn(BaseModel):question:str=Field(min_length=3,max_length=3000);anchor:str=Field(default='',max_length=200)
 class AnswerIn(BaseModel):answer:str=Field(min_length=3,max_length=5000)
 class AttemptIn(BaseModel):answers:list[int]=Field(max_length=10)
@@ -37,6 +38,35 @@ def install_learning(app,auth,dbdep,teacher,admin,audit,fail,course_access,cours
   if not j or j.owner!=u.id or j.kind!=kind:fail(404,'制作任务不存在')
   return j
  def qview(q,db):return {'id':q.id,'course_id':q.course_id,'lesson_id':q.lesson_id,'question':q.question,'answer':q.answer,'anchor':q.anchor,'student':db.get(User,q.user_id).name,'course_title':db.get(Course,q.course_id).title,'created':q.created,'answered':q.answered}
+ @app.post('/api/courses/{cid}/units/{lid}/start')
+ def start_unit(cid:str,lid:str,db=Depends(dbdep),u=Depends(auth)):
+  unit(db,cid,lid,u)
+  if u.role!='student':fail(403,'仅学生可登记学习状态')
+  key=(u.id,cid,lid)
+  if db.get(StudyNote,key) is None:
+   db.add(StudyNote(user_id=u.id,course_id=cid,lesson_id=lid,body=''))
+   try:db.commit()
+   except IntegrityError:
+    db.rollback()
+    if db.get(StudyNote,key) is None:raise
+  return {'ok':True}
+ @app.put('/api/courses/{cid}/units/{lid}/note')
+ def save_note(cid:str,lid:str,data:NoteIn,db=Depends(dbdep),u=Depends(auth)):
+  unit(db,cid,lid,u)
+  if u.role!='student':fail(403,'仅学生可保存个人笔记')
+  key=(u.id,cid,lid)
+  note=db.get(StudyNote,key)
+  if note is None:
+   note=StudyNote(user_id=u.id,course_id=cid,lesson_id=lid)
+   db.add(note)
+  note.body=data.body
+  try:db.commit()
+  except IntegrityError:
+   db.rollback()
+   existing=db.get(StudyNote,key)
+   if existing is None:raise
+   existing.body=data.body;db.commit()
+  return {'body':data.body}
  @app.get('/api/hub')
  def hub(db=Depends(dbdep),u=Depends(auth)):
   seed=db.get(Setting,'pilot_bundle_050');published=select(Course).where(Course.state=='published')
@@ -69,7 +99,8 @@ def install_learning(app,auth,dbdep,teacher,admin,audit,fail,course_access,cours
   for rid in l.get('knowledge_ids',[]):
    r=db.get(Resource,rid);m=db.get(KnowledgeMeta,rid)
    if r and r.state=='published':evidence.append({'id':rid,'title':r.title,'source':m.source if m else r.filename,'conditions':m.conditions if m else ''})
-  return {'position':json.loads(p.position) if p else {},'attempts':[{'id':x.id,'created':x.created,**json.loads(x.result)} for x in a],'knowledge':evidence,'reflection':db.scalar(select(Completion.reflection).where(Completion.user_id==u.id,Completion.course_id==cid,Completion.lesson_index==index)) or ''}
+  note=db.get(StudyNote,(u.id,cid,lid))
+  return {'note':note.body if note else '', 'position':json.loads(p.position) if p else {},'attempts':[{'id':x.id,'created':x.created,**json.loads(x.result)} for x in a],'knowledge':evidence,'reflection':db.scalar(select(Completion.reflection).where(Completion.user_id==u.id,Completion.course_id==cid,Completion.lesson_index==index)) or ''}
  @app.put('/api/courses/{cid}/units/{lid}/position')
  def position(cid:str,lid:str,data:PositionIn,db=Depends(dbdep),u=Depends(auth)):
   c,l,_=unit(db,cid,lid,u)

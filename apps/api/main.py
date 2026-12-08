@@ -200,18 +200,27 @@ def review_resource(rid:str,data:ReviewIn,db=Depends(dbdep),u=Depends(auth)):
  else:fail(422,'状态不合法')
  r.state=data.decision;r.reviewer=u.id;audit(db,u,('local_test_' if LOCAL_TEST and r.owner==u.id else '')+'resource_'+data.decision,rid);db.commit();return resource_view(r)
 class CourseIn(BaseModel):title:str=Field(min_length=1,max_length=200);audience:str=Field(default='本科微课',max_length=50);summary:str=Field(default='',max_length=2000);capacity:int=Field(default=100,ge=1,le=1000);lessons:list[LessonIn]=Field(min_length=1,max_length=30)
-def course_view(c,u,db,detail=False):
+def course_view(c,u,db,detail=False,started_ids=None):
  lessons=json.loads(c.lessons);done=list(db.scalars(select(Completion.lesson_index).where(Completion.user_id==u.id,Completion.course_id==c.id)))
  if u.role=='student':
   for l in lessons:
    l['quiz']=[{k:v for k,v in q.items() if k not in ('answer','explanation')} for q in l.get('quiz',[])]
- return {'id':c.id,'owner':c.owner,'title':c.title,'audience':c.audience,'summary':c.summary,'state':c.state,'capacity':c.capacity,'enrolled_count':c.enrolled,'enrolled':bool(db.scalar(select(Enrollment.id).where(Enrollment.user_id==u.id,Enrollment.course_id==c.id))),'completed':done,'lesson_count':len(lessons),'lessons':lessons if detail else [],'created':c.created,'credit_type':'OPEN_NON_CREDIT'}
+ started=bool(done)
+ if u.role=='student' and not started:
+  started=(c.id in started_ids) if started_ids is not None else any(db.scalar(select(table.course_id).where(table.user_id==u.id,table.course_id==c.id).limit(1)) for table in (LearningPosition,QuizAttempt,StudyNote,LessonQuestion))
+ return {'started':started,'id':c.id,'owner':c.owner,'title':c.title,'audience':c.audience,'summary':c.summary,'state':c.state,'capacity':c.capacity,'enrolled_count':c.enrolled,'enrolled':bool(db.scalar(select(Enrollment.id).where(Enrollment.user_id==u.id,Enrollment.course_id==c.id))),'completed':done,'lesson_count':len(lessons),'lessons':lessons if detail else [],'created':c.created,'credit_type':'OPEN_NON_CREDIT'}
 @app.get('/api/courses')
 def courses(include_deleted:bool=False,offset:int=0,db=Depends(dbdep),u=Depends(auth)):
  q=select(Course).order_by(Course.created.asc(),Course.id.asc())
  if u.role=='student':q=q.where(Course.state=='published')
  elif not include_deleted:q=q.where(Course.state!='deleted_draft')
- return [course_view(c,u,db) for c in db.scalars(q.offset(max(0,offset)).limit(200))]
+ rows=list(db.scalars(q.offset(max(0,offset)).limit(200)))
+ started_ids=set()
+ if rows and u.role=='student':
+  ids=[c.id for c in rows]
+  for table in (LearningPosition,QuizAttempt,StudyNote,LessonQuestion):
+   started_ids.update(db.scalars(select(table.course_id).distinct().where(table.user_id==u.id,table.course_id.in_(ids))))
+ return [course_view(c,u,db,started_ids=started_ids) for c in rows]
 @app.post('/api/courses')
 def course_create(data:CourseIn,db=Depends(dbdep),u=Depends(auth)):
  teacher(u)
@@ -325,8 +334,8 @@ class WorkIn(BaseModel):title:str=Field(min_length=1,max_length=200);course_id:s
 @app.post('/api/works')
 def work_create(data:WorkIn,db=Depends(dbdep),u=Depends(auth)):
  course_access(db,data.course_id,u)
- if data.track not in TRACKS:fail(422,'训练类型不正确')
- w=Work(owner=u.id,course_id=data.course_id,title=data.title,body=TRACKS[data.track]);db.add(w);db.flush();db.add(WorkProfile(work_id=w.id,track=data.track));audit(db,u,'work_created',w.id);db.commit();return work_view(w)
+ if data.track!='课程作业' and data.track not in TRACKS:fail(422,'训练类型不正确')
+ w=Work(owner=u.id,course_id=data.course_id,title=data.title,body=TRACKS.get(data.track,''));db.add(w);db.flush();db.add(WorkProfile(work_id=w.id,track=data.track));audit(db,u,'work_created',w.id);db.commit();return work_view(w)
 class WorkEdit(BaseModel):revision:int=Field(ge=1);title:str=Field(min_length=1,max_length=200);body:str=Field(max_length=100000)
 @app.put('/api/works/{wid}')
 def work_save(wid:str,data:WorkEdit,db=Depends(dbdep),u=Depends(auth)):
@@ -418,7 +427,7 @@ def model_test(db=Depends(dbdep),u=Depends(auth)):
 @app.get('/api/admin/status')
 def status(db=Depends(dbdep),u=Depends(auth)):
  admin(u);beat=db.get(Setting,'worker_heartbeat')
- return {'build':BUILD,'database':'SQLite（本地试点）' if URL.startswith('sqlite:') else 'PostgreSQL','database_live_checked':bool(db.execute(text('SELECT 1')).scalar()),'storage':storage.BACKEND,'worker_ready':bool(beat and now()-float(beat.value)<150),'ai_configured':bool(science.config(db)),'formal_academic_integration':False,'audit':[{'action':a.action,'target':a.target,'at':a.at} for a in db.scalars(select(Audit).order_by(Audit.at.desc()).limit(40))]}
+ return {'build':BUILD,'database':'SQLite（本地试点）' if URL.startswith('sqlite:') else ('MySQL' if engine.dialect.name=='mysql' else engine.dialect.name),'database_live_checked':bool(db.execute(text('SELECT 1')).scalar()),'storage':storage.BACKEND,'worker_ready':bool(beat and now()-float(beat.value)<150),'ai_configured':bool(science.config(db)),'formal_academic_integration':False,'audit':[{'action':a.action,'target':a.target,'at':a.at} for a in db.scalars(select(Audit).order_by(Audit.at.desc()).limit(40))]}
 @app.post('/api/admin/storage-probe')
 def probe(db=Depends(dbdep),u=Depends(auth)):
  admin(u)

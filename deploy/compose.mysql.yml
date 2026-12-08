@@ -1,0 +1,33 @@
+name: agri-knowledge-mysql
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: agri_knowledge
+      MYSQL_USER: agri
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set a URL-safe application password}
+      MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+    volumes: ['mysql_data:/var/lib/mysql']
+    healthcheck:
+      test: [CMD, mysqladmin, ping, -h, localhost]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+  app:
+    build:
+      context: ..
+    ports: ['127.0.0.1:8000:8000']
+    environment:
+      DATABASE_URL: mysql+pymysql://agri:${MYSQL_PASSWORD}@db/agri_knowledge?charset=utf8mb4
+      STORAGE_BACKEND: local
+      PUBLIC_ORIGIN: http://127.0.0.1:8000
+      COOKIE_SECURE: '0'
+    volumes: ['files:/data']
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  mysql_data:
+  files:

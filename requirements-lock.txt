@@ -35,3 +35,5 @@ typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.34.2
 xmltodict==1.0.4
+
+PyMySQL[rsa]==1.1.2

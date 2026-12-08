@@ -4,7 +4,7 @@ services:
     build:
       context: ..
     environment:
-      DATABASE_URL: ${DATABASE_URL:?Configure independent PostgreSQL database}
+      DATABASE_URL: ${DATABASE_URL:?Configure an external MySQL or PostgreSQL URL}
       STORAGE_BACKEND: cos
       COS_REGION: ${COS_REGION:?Configure COS region}
       COS_BUCKET: ${COS_BUCKET:?Configure private COS bucket}

@@ -1,10 +1,14 @@
 import os,time,uuid
 from pathlib import Path
 from sqlalchemy import create_engine,event,String,Text,Integer,Float,ForeignKey,UniqueConstraint
+from sqlalchemy.dialects.mysql import LONGTEXT, DOUBLE
 from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,sessionmaker
 ROOT=Path(__file__).resolve().parents[1]
 DATA=Path(os.getenv('AGRI_DATA_DIR',str(ROOT/'data'))).resolve();DATA.mkdir(parents=True,exist_ok=True)
 URL=os.getenv('DATABASE_URL','sqlite:///'+str(DATA/'platform.db'))
+# Preserve large course documents and timestamp precision on MySQL.
+Text=Text().with_variant(LONGTEXT(),'mysql')
+Float=Float().with_variant(DOUBLE(),'mysql')
 engine=create_engine(URL,connect_args={'check_same_thread':False,'timeout':20} if URL.startswith('sqlite:') else {},pool_pre_ping=True)
 if URL.startswith('sqlite:'):
  @event.listens_for(engine,'connect')
@@ -72,6 +76,12 @@ class Enrollment(Base):
  id:Mapped[str]=mapped_column(String(32),primary_key=True,default=uid)
  user_id:Mapped[str]=mapped_column(ForeignKey('users.id'))
  course_id:Mapped[str]=mapped_column(ForeignKey('courses.id'))
+class StudyNote(Base):
+ __tablename__='study_notes'
+ user_id:Mapped[str]=mapped_column(ForeignKey('users.id'),primary_key=True)
+ course_id:Mapped[str]=mapped_column(ForeignKey('courses.id'),primary_key=True)
+ lesson_id:Mapped[str]=mapped_column(String(64),primary_key=True)
+ body:Mapped[str]=mapped_column(Text,default='')
 class Completion(Base):
  __tablename__='completions'
  __table_args__=(UniqueConstraint('user_id','course_id','lesson_index'),)

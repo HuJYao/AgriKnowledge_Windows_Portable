@@ -7,15 +7,18 @@ export function PlatformHub({api,teacher,local,courses,go,openCourse,onRefresh,o
  useEffect(()=>{let live=true;api('/hub').then((v:O)=>{if(live)setData(v)}).catch((e:Error)=>{if(live)setMsg(e.message)});return()=>{live=false}},[api,courses.length,teacher]);
  async function preview(){try{setSample(await api('/pilot/catalog'))}catch(e:any){setMsg(e.message)}}
  async function install(){setBusy(true);try{await api('/pilot/install','POST',{acknowledged:checked,activate:local});setData(await api('/hub'));setSample(null);await onRefresh();setMsg(local?'示范课程与知识已启用，可切换学生入口学习。':'已导入课程与知识草稿，请安排教师审核后发布。')}catch(e:any){setMsg(e.message)}finally{setBusy(false)}}
+ const [filter,setFilter]=useState('全部');
  const recent=courses.filter(c=>teacher?c.state!=='deleted_draft':c.enrolled).slice().reverse();
+ const status=(course:O)=>course.completed.length>=course.lesson_count?'已完成':course.started||course.completed.length?'正在学习':'将要学习';
+ const visible=teacher?recent.slice(0,4):recent.filter(course=>filter==='全部'||status(course)===filter);
  const nextCourse=recent.find(c=>c.completed.length<c.lesson_count);
  return <div className="hub">
  <section className="card workspace-start">
   <h1>{teacher?'教学工作台':'我的课程'}</h1>
   <p>{teacher?'用已有的 PPT、视频或文档创建课程。':'从尚未完成的单元继续，或浏览可选课程。'}</p>
   <div className="actions">
-   {teacher?<button className="primary" onClick={onCreate}><Plus size={18}/>用已有课件建课</button>:nextCourse?<button className="primary" onClick={()=>openCourse(nextCourse)}>继续学习<ArrowRight size={16}/></button>:<button className="primary" onClick={()=>go('courses')}>浏览课程<ArrowRight size={16}/></button>}
-   {(teacher||nextCourse)&&<button className="secondary" onClick={()=>go('courses')}>{teacher?'管理课程':'浏览课程'}</button>}
+   {teacher?<button className="primary" onClick={onCreate}><Plus size={18}/>用已有课件建课</button>:nextCourse?<button className="primary" onClick={()=>openCourse(nextCourse)}>继续学习<ArrowRight size={16}/></button>:<button className="primary" onClick={()=>go('courses')}>课程学习<ArrowRight size={16}/></button>}
+   {(teacher||nextCourse)&&<button className="secondary" onClick={()=>go('courses')}>{teacher?'管理课程':'课程学习'}</button>}
   </div>
  </section>
  <section className="card workspace-recent">
@@ -23,7 +26,9 @@ export function PlatformHub({api,teacher,local,courses,go,openCourse,onRefresh,o
    <h2>{teacher?'最近创建的课程':'已选课程'}</h2>
    <button className="link" onClick={()=>go(teacher?'teacher':'academic')}>{teacher?'审核与批改':'作业与反馈'}<ArrowRight size={16}/></button>
   </div>
-  {recent.slice(0,4).map(c=><div className="hub-course" key={c.id}>
+  {!teacher&&<div className="lesson-tabs">{['全部','正在学习','将要学习','已完成'].map(label=><button key={label} aria-pressed={filter===label} className={filter===label?'primary':'secondary'} onClick={()=>setFilter(label)}>{label}</button>)}</div>}
+  {!teacher&&recent.length>0&&!visible.length&&<p>此分类暂无课程。</p>}
+  {visible.map(c=><div className="hub-course" key={c.id}>
    <span className="mini-icon">{c.audience.includes('研究生')?<GraduationCap/>:<BookOpen/>}</span>
    <div><h3>{c.title}</h3><small>{c.audience} · {teacher?(c.state==='published'?'已发布':c.state==='pending_review'?'待审核':'草稿'):c.completed.length+'/'+c.lesson_count+' 个单元已完成'}</small></div>
    <button className="secondary" onClick={()=>teacher&&c.state==='draft'?onEdit(c):openCourse(c)}>{teacher?(c.state==='draft'?'编辑草稿':'查看课程'):c.completed.length>=c.lesson_count?'复习':'继续学习'}</button>
